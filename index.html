@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Finder</title>
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1b; --muted:#6b6a66; --line:#e3e1dc; --accent:#2f5d50; --good:#2f7a4f; --ok:#9a6b12; --low:#9b3b32; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161615; --card:#201f1d; --ink:#ecebe7; --muted:#9a9890; --line:#34322f; --accent:#7fc0ab; --good:#6cc28f; --ok:#e0b04f; --low:#e07a6f; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  main { display:grid; grid-template-columns: 340px 1fr; gap:24px; max-width:1200px; margin:0 auto; padding:24px; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  h1 { font-size:20px; margin:0 0 16px; } h2 { font-size:15px; margin:20px 0 8px; }
+  aside, .job { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  aside { align-self:start; position:sticky; top:24px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:12px 0 4px; }
+  input, textarea { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit; }
+  textarea { min-height:70px; resize:vertical; }
+  button { margin-top:14px; width:100%; padding:10px; border:0; border-radius:6px; background:var(--accent); color:var(--card); font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:wait; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+  .chip { font-size:12px; padding:2px 8px; border:1px solid var(--line); border-radius:999px; }
+  .bar { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+  .bar input[type=range] { width:160px; }
+  .jobs { display:grid; gap:12px; }
+  .job h3 { margin:0; font-size:16px; } .job h3 a { color:inherit; }
+  .job .meta { color:var(--muted); font-size:13px; margin:2px 0 8px; }
+  .score { float:right; font-weight:700; font-variant-numeric:tabular-nums; font-size:18px; margin-left:12px; }
+  .s-good { color:var(--good); } .s-ok { color:var(--ok); } .s-low { color:var(--low); }
+  .error { color:var(--low); white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<main>
+  <aside>
+    <h1>Job Finder</h1>
+    <form id="profileForm">
+      <label for="resume">Resume (PDF)</label>
+      <input id="resume" type="file" accept="application/pdf">
+      <div id="resumeNote" class="muted"></div>
+      <label for="github">GitHub</label>
+      <input id="github" placeholder="https://github.com/you">
+      <label for="portfolio">Portfolio</label>
+      <input id="portfolio" placeholder="https://you.dev">
+      <label for="wants">What jobs do you want?</label>
+      <textarea id="wants" placeholder="e.g. Full-stack or backend roles with React/Node, mid-level, product companies"></textarea>
+      <label for="country">Country for on-site jobs</label>
+      <input id="country" placeholder="e.g. Bangladesh">
+      <button id="saveBtn" type="submit">Save &amp; build my profile</button>
+    </form>
+    <div id="profile"></div>
+  </aside>
+  <section>
+    <div class="bar">
+      <button id="searchBtn" style="width:auto;margin:0;padding:10px 18px">Find jobs</button>
+      <label for="min" style="margin:0">Min score <span id="minVal">50</span></label>
+      <input id="min" type="range" min="0" max="100" value="50">
+      <span id="status" class="muted" aria-live="polite"></span>
+    </div>
+    <div id="jobs" class="jobs"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s = '') => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+let results = null;
+
+async function api(path, data) {
+  const res = await fetch(path, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {});
+  const out = await res.json();
+  if (!res.ok) throw new Error(out.error);
+  return out;
+}
+
+function showProfile(p) {
+  if (!p) return $('profile').innerHTML = '';
+  $('profile').innerHTML = `<h2>Your profile</h2><p class="muted">${esc(p.summary)} (${esc(p.seniority)})</p>
+    <div class="muted">Titles</div><div class="chips">${p.target_titles.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</div>
+    <div class="muted" style="margin-top:8px">Searching for</div><div class="chips">${p.search_keywords.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</div>`;
+}
+
+function showJobs() {
+  if (!results) return;
+  const min = +$('min').value;
+  const list = results.jobs.filter((j) => j.score >= min);
+  $('status').textContent = `${new Date(results.at).toLocaleString()} · ${results.found} found · ${results.shortlisted} scored · ${list.length} shown`
+    + (results.errors.length ? ` · skipped: ${results.errors.map((e) => e.split(':')[0]).join(', ')}` : '');
+  $('jobs').innerHTML = list.length ? list.map((j) => `
+    <article class="job">
+      <span class="score ${j.score >= 80 ? 's-good' : j.score >= 50 ? 's-ok' : 's-low'}">${j.score}</span>
+      <h3><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a></h3>
+      <div class="meta">${esc(j.company)} · ${esc(j.location || (j.remote ? 'Remote' : '—'))}${j.salary ? ' · ' + esc(j.salary) : ''} · via ${esc(j.source)}${j.date ? ' · ' + new Date(j.date).toLocaleDateString() : ''}</div>
+      <div>${esc(j.reason)}</div>
+      ${j.gaps && j.gaps.toLowerCase() !== 'none' ? `<div class="muted">Missing: ${esc(j.gaps)}</div>` : ''}
+    </article>`).join('') : '<p class="muted">No jobs at this score. Lower the minimum or search again.</p>';
+}
+
+const readPdf = (file) => new Promise((ok, fail) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result.split(',')[1]);
+  r.onerror = fail;
+  r.readAsDataURL(file);
+});
+
+$('profileForm').onsubmit = async (e) => {
+  e.preventDefault();
+  $('saveBtn').disabled = true; $('saveBtn').textContent = 'Claude is reading your resume…';
+  try {
+    const file = $('resume').files[0];
+    const { profile } = await api('/api/profile', {
+      github: $('github').value.trim(), portfolio: $('portfolio').value.trim(),
+      wants: $('wants').value.trim(), country: $('country').value.trim(),
+      ...(file && { resumeBase64: await readPdf(file), resumeName: file.name }),
+    });
+    showProfile(profile);
+    if (file) $('resumeNote').textContent = `Saved: ${file.name}`;
+  } catch (err) { $('profile').innerHTML = `<p class="error">${esc(err.message)}</p>`; }
+  $('saveBtn').disabled = false; $('saveBtn').textContent = 'Save & build my profile';
+};
+
+$('searchBtn').onclick = async () => {
+  $('searchBtn').disabled = true; $('status').textContent = 'Searching job boards and scoring with Claude (about a minute)…';
+  try { results = await api('/api/search', {}); showJobs(); }
+  catch (err) { $('status').innerHTML = `<span class="error">${esc(err.message)}</span>`; }
+  $('searchBtn').disabled = false;
+};
+
+$('min').oninput = () => { $('minVal').textContent = $('min').value; showJobs(); };
+
+api('/api/state').then(({ settings, profile, results: r }) => {
+  if (settings) {
+    for (const k of ['github', 'portfolio', 'wants', 'country']) $(k).value = settings[k] || '';
+    if (settings.hasResume) $('resumeNote').textContent = `Saved: ${settings.resumeName || 'resume.pdf'} (upload again to replace)`;
+  }
+  showProfile(profile);
+  results = r; showJobs();
+});
+</script>
+</body>
+</html>
